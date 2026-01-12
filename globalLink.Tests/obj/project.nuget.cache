@@ -1,0 +1,33 @@
+{
+  "version": 2,
+  "dgSpecHash": "iJi/iHcM+V/5h9QUX0cc9GnUYDNA57mje9tMmeobRb8eax8viGJsrIsFB57sEIA7OS/CajuYwpFvuCAjUjYOng==",
+  "success": false,
+  "projectFilePath": "/Users/a/Desktop/GraduationProject/globalLinkProjectByCursor/globalLink.Tests/globalLink.Tests.csproj",
+  "expectedPackageFiles": [],
+  "logs": [
+    {
+      "code": "NU1301",
+      "level": "Error",
+      "message": "Unable to load the service index for source https://api.nuget.org/v3/index.json.",
+      "libraryId": "Microsoft.NET.Test.Sdk"
+    },
+    {
+      "code": "NU1301",
+      "level": "Error",
+      "message": "Unable to load the service index for source https://api.nuget.org/v3/index.json.",
+      "libraryId": "xunit"
+    },
+    {
+      "code": "NU1301",
+      "level": "Error",
+      "message": "Unable to load the service index for source https://api.nuget.org/v3/index.json.",
+      "libraryId": "xunit.runner.visualstudio"
+    },
+    {
+      "code": "NU1301",
+      "level": "Error",
+      "message": "Unable to load the service index for source https://api.nuget.org/v3/index.json.",
+      "libraryId": "coverlet.collector"
+    }
+  ]
+}

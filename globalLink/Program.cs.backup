@@ -1,0 +1,243 @@
+using globalLink.DataAndContext;
+using globalLink.DataAndContext.ModelsForIdentity;
+using globalLink.DataAndContext.ModelsForProject;
+using globalLink.Helpers;
+using globalLink.middlewares;
+using globalLink.Services;
+
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.IdentityModel.Tokens;
+using Microsoft.OpenApi.Models;
+
+using System.Text;
+using System.Text.Json.Serialization;
+
+var builder = WebApplication.CreateBuilder(args);
+
+// --------------------------- Logging ---------------------------
+builder.Logging.ClearProviders();
+builder.Logging.AddConsole();
+builder.Logging.AddDebug();
+
+// --------------------------- Options binding ---------------------------
+builder.Services.Configure<JWT>(builder.Configuration.GetSection("JWT"));
+builder.Services.Configure<usedDataForEmailSender>(builder.Configuration.GetSection("usedDataForEmailSender"));
+builder.Services.Configure<AmountOfTimeUserAbleToCancellOrder>(builder.Configuration.GetSection("AmountOfTimeUserAbleToCancellOrder"));
+
+// --------------------------- DbContext ---------------------------
+// [UPDATE] Ensure this matches your actual DbContext class name:
+var connectionString = builder.Configuration.GetConnectionString("defaultConnection");
+builder.Services.AddDbContext<ApplicationDbContext>(options => options.UseSqlServer(connectionString));
+
+// --------------------------- Identity ---------------------------
+builder.Services
+    .AddIdentity<ApplicationUser, IdentityRole>(opt =>
+    {
+        opt.User.RequireUniqueEmail = true;
+        opt.Password.RequiredLength = 8;
+        opt.Password.RequireDigit = true;
+        opt.Password.RequireLowercase = true;
+        opt.Password.RequireUppercase = false;
+        opt.Password.RequireNonAlphanumeric = false;
+    })
+    .AddEntityFrameworkStores<ApplicationDbContext>()
+    .AddDefaultTokenProviders();
+
+// --------------------------- Custom services ---------------------------
+builder.Services.AddScoped<IRatingService, RatingService>();
+builder.Services.AddScoped<IPaymentService, PaymentService>();
+builder.Services.AddScoped<IChatService, ChatService>();
+builder.Services.AddScoped<IAIIntegrationService, AIIntegrationService>();
+builder.Services.AddHttpClient<AIIntegrationService>();
+
+builder.Services.AddScoped<ITransferPhotosToPathWithStoreService, TransferPhotosToPathWithStoreService>();
+builder.Services.AddScoped<IAttachmentService, AttachmentService>();
+builder.Services.AddScoped<IUrlHelperService, UrlHelperService>();
+builder.Services.AddTransient<IEmailSender, EmailSender>();
+
+// --------------------------- JWT Auth ---------------------------
+builder.Services.AddAuthentication(options =>
+{
+    options.DefaultAuthenticateScheme = JwtBearerDefaults.AuthenticationScheme;
+    options.DefaultChallengeScheme = JwtBearerDefaults.AuthenticationScheme;
+})
+.AddJwtBearer(o =>
+{
+    o.RequireHttpsMetadata = false;   // set true behind HTTPS in prod
+    o.SaveToken = false;
+    o.TokenValidationParameters = new TokenValidationParameters
+    {
+        ValidateIssuerSigningKey = true,
+        ValidateIssuer = true,
+        ValidateAudience = true,
+        ValidateLifetime = true,
+        ValidIssuer = builder.Configuration["JWT:Issuer"],
+        ValidAudience = builder.Configuration["JWT:Audience"],
+        IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(builder.Configuration["JWT:Key"]!))
+    };
+});
+
+// --------------------------- Policies (claims-based) ---------------------------
+builder.Services.AddAuthorization(options =>
+{
+    options.AddPolicy("BuyerEnabled", policy => policy.RequireAssertion(ctx =>
+        ctx.User.HasClaim("BuyerEnabled", "true")
+        && !ctx.User.HasClaim("Status", "Suspended")));
+
+    options.AddPolicy("TravelerEnabled", policy => policy.RequireAssertion(ctx =>
+        ctx.User.HasClaim("TravelerEnabled", "true")
+        && !ctx.User.HasClaim("Status", "Suspended")));
+});
+
+// --------------------------- Tokens lifespan (OTP, etc.) ---------------------------
+builder.Services.Configure<DataProtectionTokenProviderOptions>(op =>
+{
+    op.TokenLifespan = TimeSpan.FromHours(1);
+});
+
+// --------------------------- Controllers & JSON ---------------------------
+builder.Services.AddControllers()
+    .AddJsonOptions(options =>
+    {
+        options.JsonSerializerOptions.ReferenceHandler = ReferenceHandler.Preserve;
+builder.Services.AddMemoryCache();
+builder.Services.AddHttpContextAccessor();
+
+// --------------------------- Swagger + Bearer ---------------------------
+builder.Services.AddEndpointsApiExplorer();
+builder.Services.AddSwaggerGen(c =>
+{
+    c.SwaggerDoc("v1", new OpenApiInfo { Title = "GlobalLink API", Version = "v1" });
+
+    c.AddSecurityDefinition("Bearer", new OpenApiSecurityScheme
+    {
+        Name = "Authorization",
+        Type = SecuritySchemeType.Http,
+        Scheme = "Bearer",
+        BearerFormat = "JWT",
+        In = ParameterLocation.Header,
+        Description = "JWT Authorization header using the Bearer scheme."
+    });
+
+    c.AddSecurityRequirement(new OpenApiSecurityRequirement
+    {
+        {
+            new OpenApiSecurityScheme
+            {
+                Reference = new OpenApiReference { Type = ReferenceType.SecurityScheme, Id = "Bearer" }
+            },
+            Array.Empty<string>()
+        }
+    });
+});
+
+var app = builder.Build();
+
+// --------------------------- Auto-migrate + seed ---------------------------
+using (var scope = app.Services.CreateScope())
+{
+    var services = scope.ServiceProvider;
+    var db = services.GetRequiredService<ApplicationDbContext>();
+    db.Database.Migrate();
+
+    try
+    {
+        await SeedRolesAndAdminAsync(services); // [UPDATE] seed ONLY Admin role + admin user
+    }
+    catch (Exception ex)
+    {
+        app.Logger.LogError(ex, "Error seeding admin.");
+    }
+}
+
+// --------------------------- Pipeline ---------------------------
+if (app.Environment.IsDevelopment())
+{
+    app.UseDeveloperExceptionPage();
+    app.UseSwagger();
+    app.UseSwaggerUI();
+}
+
+app.UseHttpsRedirection();
+
+
+// Configure static file serving for Images and Attachments
+app.UseStaticFiles(new StaticFileOptions
+{
+    FileProvider = new Microsoft.Extensions.FileProviders.PhysicalFileProvider(
+        Path.Combine(builder.Environment.ContentRootPath, "Images")),
+    RequestPath = "/Images"
+});
+
+app.UseStaticFiles(new StaticFileOptions
+{
+    FileProvider = new Microsoft.Extensions.FileProviders.PhysicalFileProvider(
+        Path.Combine(builder.Environment.ContentRootPath, "Attachments")),
+    RequestPath = "/Attachments"
+});
+
+
+app.UseRouting();
+
+app.UseCors("AllowAll"); // ✅ Add here — before authentication & authorization
+
+app.UseAuthentication();
+app.UseAuthorization();
+
+// keep your custom JWT blacklist check
+app.UseMiddleware<JwtMiddleware>();
+
+app.MapControllers();
+
+// [NEW] SignalR Hub mapping
+app.MapHub<globalLink.Hubs.ChatHub>("/chatHub");
+
+app.Run();
+
+
+// --------------------------- Seeding ---------------------------
+static async Task SeedRolesAndAdminAsync(IServiceProvider sp)
+{
+    var roleManager = sp.GetRequiredService<RoleManager<IdentityRole>>();
+    var userManager = sp.GetRequiredService<UserManager<ApplicationUser>>();
+
+    // Create all roles you’ll assign anywhere in the app:
+    string[] roles = { "Admin", "User" };
+    foreach (var r in roles)
+    {
+        if (!await roleManager.RoleExistsAsync(r))
+            await roleManager.CreateAsync(new IdentityRole(r));
+    }
+
+    // Seed admin user (example)
+    const string adminEmail = "admin@globallink.local";
+    var admin = await userManager.FindByEmailAsync(adminEmail);
+    if (admin is null)
+    {
+        admin = new ApplicationUser
+        {
+            UserName = "admin",
+            Email = adminEmail,
+            EmailConfirmed = true,
+            FirstName = "Global",
+            LastName = "Admin",
+            IsBuyerEnabled = true,
+            IsTravelerEnabled = true,
+            Status = "Active",
+            ActiveMode = "Buyer",
+            CreatedAt = DateTime.UtcNow,
+            IsDeleted = false
+        };
+
+        var res = await userManager.CreateAsync(admin, "Admin!23456");
+        if (!res.Succeeded)
+            throw new Exception(string.Join(", ", res.Errors.Select(e => e.Description)));
+    }
+
+    // Ensure admin has at least Admin role
+    if (!await userManager.IsInRoleAsync(admin, "Admin"))
+        await userManager.AddToRoleAsync(admin, "Admin");
+}
