@@ -125,11 +125,26 @@ namespace globalLink.vModels
         public string Category { get; set; } = default!;
         public decimal ItemValue { get; set; }
         public string? ImageUrl { get; set; }
+        
+        // Location fields - complete route information
         public string FromCountry { get; set; } = default!;
+        public string FromCity { get; set; } = default!;
         public string ToCountry { get; set; } = default!;
+        public string ToCity { get; set; } = default!;
+        
+        // Request details
+        public string Description { get; set; } = default!;
         public DateTime? TargetArrivalDate { get; set; }
         public decimal? BudgetMax { get; set; }
         public string Urgency { get; set; } = default!;
+        
+        // Package summary fields
+        public int? TotalPackages { get; set; }
+        public decimal? EstimatedTotalWeightKg { get; set; }
+        public bool? IsFragile { get; set; }
+        public string? BatteryType { get; set; }
+        
+        // Status and metadata
         public RequestStatus Status { get; set; }
         public DateTime CreatedAt { get; set; }
         public int OfferCount { get; set; }

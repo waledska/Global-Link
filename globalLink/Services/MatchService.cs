@@ -121,10 +121,17 @@ namespace globalLink.Services
                     ItemValue = match.Request.ItemValue,
                     ImageUrl = _urlHelper.GetFullUrl(match.Request.ImageUrl),
                     FromCountry = match.Request.FromCountry,
+                    FromCity = match.Request.FromCity,
                     ToCountry = match.Request.ToCountry,
+                    ToCity = match.Request.ToCity,
+                    Description = match.Request.Description,
                     TargetArrivalDate = match.Request.TargetArrivalDate,
                     BudgetMax = match.Request.BudgetMax,
                     Urgency = match.Request.Urgency,
+                    TotalPackages = match.Request.TotalPackages,
+                    EstimatedTotalWeightKg = match.Request.EstimatedTotalWeightKg,
+                    IsFragile = match.Request.IsFragile,
+                    BatteryType = match.Request.BatteryType,
                     Status = match.Request.Status,
                     CreatedAt = match.Request.CreatedAt,
                     OfferCount = offerCount,
@@ -934,7 +941,12 @@ namespace globalLink.Services
         public async Task<MatchItemDetailsModel> GetMatchItemDetailsAsync(string matchId, string userId)
         {
             // Get match with all related data
+            // IMPORTANT: Load Request for BOTH TravelerOffer AND BuyerOffer matches
+            // - TravelerOffer: Match.RequestId points to the buyer's request
+            // - BuyerOffer: Match.RequestId ALSO points to the buyer's request
             var match = await _context.Matches
+                .Include(m => m.Request)
+                    .ThenInclude(r => r.Buyer)  // Include buyer for request owner info
                 .Include(m => m.Request)
                     .ThenInclude(r => r.Attachments)
                 .Include(m => m.Request)
@@ -971,87 +983,104 @@ namespace globalLink.Services
                 TravelerName = travelerName
             };
 
+
             // Get Request Item Details (if match has a request)
-            if (match.RequestId.HasValue && match.Request != null)
+            // CRITICAL FIX: Explicitly load Request if navigation property is null
+            // This handles cases where EF Core's Include doesn't properly load the Request
+            if (match.RequestId.HasValue)
             {
-                var request = match.Request;
+                BuyerRequest? request = match.Request;
                 
-                // Calculate used capacity for trip if available
-                decimal usedCapacity = 0;
-                decimal availableCapacity = 0;
-                if (match.TravelerTripId.HasValue)
+                // If Request navigation property is null, explicitly load it from database
+                if (request == null)
                 {
-                    usedCapacity = await _context.Packages
-                        .Where(p => p.Request.Matches.Any(m => m.TravelerTripId == match.TravelerTripId && m.Status != "Cancelled"))
-                        .SumAsync(p => (p.WeightKg ?? 0) * p.Quantity);
-                    
-                    var trip = await _context.TravelerTrips
-                        .FirstOrDefaultAsync(t => t.Id == match.TravelerTripId);
-                    
-                    if (trip != null)
+                    request = await _context.BuyerRequests
+                        .Include(r => r.Buyer)
+                        .Include(r => r.Attachments)
+                        .Include(r => r.Packages)
+                        .FirstOrDefaultAsync(r => r.Id == match.RequestId.Value);
+                }
+                
+                // Only proceed if we successfully loaded the request
+                if (request != null)
+                {
+                    // Calculate used capacity for trip if available
+                    decimal usedCapacity = 0;
+                    decimal availableCapacity = 0;
+                    if (match.TravelerTripId.HasValue)
                     {
-                        availableCapacity = trip.CapacityKg - usedCapacity;
+                        usedCapacity = await _context.Packages
+                            .Where(p => p.Request.Matches.Any(m => m.TravelerTripId == match.TravelerTripId && m.Status != "Cancelled"))
+                            .SumAsync(p => (p.WeightKg ?? 0) * p.Quantity);
+                        
+                        var trip = await _context.TravelerTrips
+                            .FirstOrDefaultAsync(t => t.Id == match.TravelerTripId);
+                        
+                        if (trip != null)
+                        {
+                            availableCapacity = trip.CapacityKg - usedCapacity;
+                        }
                     }
-                }
 
-                // Build photos list (main image + attachments)
-                var photos = new List<ItemPhotoModel>();
-                
-                if (!string.IsNullOrEmpty(request.ImageUrl))
-                {
-                    photos.Add(new ItemPhotoModel
+                    // Build photos list (main image + attachments)
+                    var photos = new List<ItemPhotoModel>();
+                    
+                    if (!string.IsNullOrEmpty(request.ImageUrl))
                     {
-                        Id = "main",
-                        FileName = "Main Image",
-                        FileUrl = _urlHelper.GetFullUrl(request.ImageUrl),
-                        FileType = "image"
-                    });
-                }
+                        photos.Add(new ItemPhotoModel
+                        {
+                            Id = "main",
+                            FileName = "Main Image",
+                            FileUrl = _urlHelper.GetFullUrl(request.ImageUrl),
+                            FileType = "image"
+                        });
+                    }
 
-                foreach (var attachment in request.Attachments)
-                {
-                    photos.Add(new ItemPhotoModel
+                    foreach (var attachment in request.Attachments)
                     {
-                        Id = attachment.Id.ToString(),
-                        FileName = attachment.FileName,
-                        FileUrl = _urlHelper.GetFullUrl(attachment.Url),
-                        FileType = attachment.FileType ?? "image"
-                    });
+                        photos.Add(new ItemPhotoModel
+                        {
+                            Id = attachment.Id.ToString(),
+                            FileName = attachment.FileName,
+                            FileUrl = _urlHelper.GetFullUrl(attachment.Url),
+                            FileType = attachment.FileType ?? "image"
+                        });
+                    }
+
+                    // Build packages list
+                    var packages = request.Packages.Select(p => new PackageItemModel
+                    {
+                        Id = p.Id.ToString(),
+                        Title = p.Title,
+                        Description = p.Description ?? "",
+                        Quantity = p.Quantity,
+                        DeclaredValue = p.DeclaredValue ?? 0,
+                        Dimensions = $"{p.LengthCm ?? 0}cm x {p.WidthCm ?? 0}cm x {p.HeightCm ?? 0}cm",
+                        WeightKg = p.WeightKg,
+                        LengthCm = p.LengthCm,
+                        WidthCm = p.WidthCm,
+                        HeightCm = p.HeightCm,
+                        Category = p.Category,
+                        IsFragile = p.IsFragile,
+                        BatteryType = p.BatteryType
+                    }).ToList();
+
+                    result.RequestItemDetails = new RequestItemDetailsModel
+                    {
+                        RequestId = request.Id.ToString(),
+                        Title = request.Title,
+                        Description = request.Description,
+                        Category = request.Category,
+                        ItemValue = request.ItemValue,
+                        MainImageUrl = _urlHelper.GetFullUrl(request.ImageUrl),
+                        Photos = photos,
+                        Packages = packages,
+                        TotalPackages = request.TotalPackages,
+                        EstimatedTotalWeightKg = request.EstimatedTotalWeightKg,
+                        IsFragile = request.IsFragile,
+                        BatteryType = request.BatteryType
+                    };
                 }
-
-                // Build packages list
-                var packages = request.Packages.Select(p => new PackageItemModel
-                {
-                    Id = p.Id.ToString(),
-                    Title = p.Title,
-                    Description = p.Description ?? "",
-                    Quantity = p.Quantity,
-                    DeclaredValue = p.DeclaredValue ?? 0,
-                    Dimensions = $"{p.LengthCm ?? 0}cm x {p.WidthCm ?? 0}cm x {p.HeightCm ?? 0}cm",
-                    WeightKg = p.WeightKg,
-                    LengthCm = p.LengthCm,
-                    WidthCm = p.WidthCm,
-                    HeightCm = p.HeightCm,
-                    Category = p.Category,
-                    IsFragile = p.IsFragile,
-                    BatteryType = p.BatteryType
-                }).ToList();
-
-                result.RequestItemDetails = new RequestItemDetailsModel
-                {
-                    RequestId = request.Id.ToString(),
-                    Title = request.Title,
-                    Description = request.Description,
-                    Category = request.Category,
-                    ItemValue = request.ItemValue,
-                    MainImageUrl = _urlHelper.GetFullUrl(request.ImageUrl),
-                    Photos = photos,
-                    Packages = packages,
-                    TotalPackages = request.TotalPackages,
-                    EstimatedTotalWeightKg = request.EstimatedTotalWeightKg,
-                    IsFragile = request.IsFragile,
-                    BatteryType = request.BatteryType
-                };
             }
 
             // Get Trip Item Details (if match has a trip)
